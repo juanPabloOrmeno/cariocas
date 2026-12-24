@@ -1,0 +1,55 @@
+name: Publicar APK
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Preparar SDK y compilar
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;35.0.0"
+          ./gradlew --no-daemon assembleRelease
+      - name: Firmar y verificar APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/cariocas.p12"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset KEYSTORE_BASE64
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$key" --ks-key-alias cariocas --ks-pass env:STORE_PASSWORD \
+            --out Cariocas.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$signer" verify --verbose Cariocas.apk
+          sha256sum Cariocas.apk > Cariocas.apk.sha256
+      - name: Publicar en GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Cariocas $GITHUB_REF_NAME" \
+            --notes "Descarga Cariocas.apk para Android 8 o posterior. Si tienes la versión de prueba firmada en desarrollo, termina tu partida antes de desinstalarla. Al desinstalar se borran los datos locales." \
+            Cariocas.apk Cariocas.apk.sha256
